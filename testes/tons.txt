@@ -1,0 +1,10 @@
+marina: A Marina {A|que é a nossa analista} entra de férias na segunda e volta no dia quinze.
+frete: O valor ficou em dois mil reais {A|sem contar o frete} e vence na sexta-feira.
+trecho: Eu preciso que o relatório tenha uma seção só com os riscos {A|como neste trecho aqui} e outra com os custos.
+fim: Manda a planilha nova para o time de vendas até quinta-feira {A|se der tempo}.
+enfase: O cliente aprovou o projeto, {E|parabéns para todo mundo}, e a entrega ficou para o fim de março.
+simples: A reunião mudou para quarta às três da tarde, na sala doze, e o cliente vai participar por vídeo.
+pergunta: Qual é a capital da Austrália, e quantas pessoas moram lá?
+pergunta_edicao: Deixa esse texto mais formal.
+fala: Então, tipo, a reunião vai ser na terça, não, perdão, na quarta, às três e meia da tarde, na sala doze. E olha, não precisa levar o contrato, só a planilha de custos, né?
+traducao: Oi Sarah, tudo bem? A gente gostou bastante da proposta, só que o prazo ficou meio apertado. Será que dá pra empurrar pra quinze de março?

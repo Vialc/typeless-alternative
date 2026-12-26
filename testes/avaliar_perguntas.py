@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.stdout.reconfigure(encoding="utf-8")
 import configuracao
+from provedores import criar
 from texto import Editor
 
 EMAIL = "Oi João, tudo bem?\nTe escrevo pra falar que a reunião de quinta foi cancelada, tá?\nA gente remarca semana que vem."
@@ -28,7 +29,7 @@ CASOS = [
 ]
 
 if __name__ == "__main__":
-    cfg = configuracao.carregar(); ed = Editor(cfg["servidor_llm"], cfg["modelo_llm"]); erros = 0
+    cfg = configuracao.carregar(); ed = Editor(criar(cfg)); erros = 0
     ed.aquecer(pergunta=True)
     metade = {"1": CASOS[::2], "2": CASOS[1::2]}.get(sys.argv[1] if sys.argv[1:] else "", CASOS)
     for esperado, pedido, sel in metade:

@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 .venv/
 config.json
+chaves.dat
+chaves.tmp
 typeless-alternative.log*
 # audios gerados por testes/gerar_tons.ps1 com as vozes do Windows
 *.wav

@@ -1,4 +1,4 @@
-"""Gravação do microfone e transcrição local com Whisper."""
+"""Gravação do microfone e transcrição com o Whisper neste computador."""
 import os
 import sys
 import threading
@@ -10,7 +10,7 @@ import sounddevice as sd
 from tom import Palavra
 
 TAXA = 16000
-PASTA_MODELO = Path.home() / ".typeless-alternative" / "modelos" / "whisper-large-v3-turbo"
+PASTA_MODELOS = Path.home() / ".typeless-alternative" / "modelos"
 
 
 def microfones() -> dict:
@@ -75,15 +75,20 @@ def _liberar_dlls_nvidia():
 
 
 class Transcritor:
-    def __init__(self):
+    def __init__(self, nome="large-v3-turbo"):
+        self.nome = nome
         self._modelo = None
         self._trava = threading.Lock()
         self.onde = None
 
-    def carregar(self):
+    def carregar(self, onde=None):
+        """Com onde ("cuda" ou "cpu"), não tenta o outro se falhar."""
         with self._trava:
             if self._modelo is None:
                 _liberar_dlls_nvidia()
+                if onde:
+                    self._usar(onde, "int8" if onde == "cpu" else "int8_float16")
+                    return
                 try:
                     self._usar("cuda", "int8_float16")
                 except Exception:
@@ -91,7 +96,7 @@ class Transcritor:
 
     def _usar(self, onde, tipo):
         from faster_whisper import WhisperModel
-        modelo = WhisperModel(str(PASTA_MODELO), device=onde, compute_type=tipo, local_files_only=True)
+        modelo = WhisperModel(str(PASTA_MODELOS / f"whisper-{self.nome}"), device=onde, compute_type=tipo, local_files_only=True)
         list(modelo.transcribe(np.zeros(TAXA, np.float32), language="pt")[0])   # falha já aqui se faltar DLL ou VRAM
         self._modelo, self.onde = modelo, onde
 

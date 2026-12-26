@@ -13,11 +13,15 @@ from PIL import Image, ImageDraw
 
 import colar
 import configuracao
+import provedores
 import tom
 from atalho import TECLAS, GanchoTeclado, GestoTecla
 from indicador import Indicador
+from janela_provedores import JanelaProvedores
+from nuvem import TranscritorNuvem
 from painel import Painel
-from texto import Editor, ErroLLM
+from provedores import ErroLLM
+from texto import Editor
 from voz import TAXA, Gravador, Transcritor, microfones
 
 IDIOMAS = ["inglês", "inglês britânico", "espanhol", "português do Brasil", "francês", "alemão", "italiano",
@@ -54,8 +58,11 @@ class App:
         self.raiz = tk.Tk()
         self.raiz.withdraw()
         self.gravador = Gravador(self.cfg["microfone"])
-        self.transcritor = Transcritor()
-        self.editor = Editor(self.cfg["servidor_llm"], self.cfg["modelo_llm"])
+        self.transcritor = self.editor = None
+        self.preparo = threading.Lock()
+        self.ligado = False                # o atalho e as threads começam uma vez só, quando há provedores
+        self.provedores = None             # a janela, se estiver aberta
+        self.pendente = None               # gravação que não pôde ser transcrita, para tentar de novo
         self.indicador = Indicador(self.raiz, lambda: self.gravador.nivel)
         self.painel = Painel(self.raiz, colar.copiar, self._inserir)
         self.interface = queue.Queue()     # o Tk só pode ser usado na thread principal
@@ -140,8 +147,11 @@ class App:
                                         *[opcao("microfone", n, n, trocar_microfone) for n in microfones()])),
             M("Tecla de atalho", pystray.Menu(*[opcao("tecla", k, n, trocar_tecla) for k, n in NOMES_TECLA.items()])),
             M("Perceber o tom da fala", alternar_tom, checked=lambda _: self.cfg["perceber_tom"]),
-            M("Manter o modelo carregado", alternar_manter, checked=lambda _: self.cfg["manter_llm_carregado"]),
+            M("Manter o modelo carregado", alternar_manter, checked=lambda _: self.cfg["manter_llm_carregado"],
+              visible=lambda _: self.cfg["texto"] == "local"),
+            M("Provedores...", lambda *_: self.interface.put(self.abrir_provedores)),
             S,
+            M("Tentar de novo a gravação que falhou", lambda *_: self._tentar_de_novo()),
             M("Copiar último texto", lambda *_: self.ultimo_texto and colar.copiar(self.ultimo_texto)),
             M("Copiar última transcrição bruta",
               lambda *_: self.ultima_transcricao and colar.copiar(self.ultima_transcricao)),
@@ -150,6 +160,32 @@ class App:
             M("Abrir config.json", lambda *_: os.startfile(configuracao.ARQUIVO)),
             S,
             M("Sair", lambda *_: self.interface.put(self.sair)))
+
+    # ---------- provedores ----------
+    def abrir_provedores(self):
+        if self.provedores and self.provedores.aberta:
+            self.provedores.janela.lift()
+        else:
+            self.provedores = JanelaProvedores(self.raiz, self.cfg, self._usar_provedores)
+
+    def _usar_provedores(self):
+        """Aplica as escolhas do config.json, sem precisar reabrir o programa."""
+        if self.cfg["transcricao"] == "local":
+            modelo = self.cfg["whisper_local"] or "large-v3-turbo"
+            if not isinstance(self.transcritor, Transcritor) or self.transcritor.nome != modelo:
+                self.transcritor = Transcritor(modelo)
+                self.mostrar("processando", "Carregando o Whisper")
+        else:
+            self.transcritor = TranscritorNuvem(self.cfg["transcricao"])
+        self.editor = Editor(provedores.criar(self.cfg))
+        self.bandeja.update_menu()
+        self.manter_agora.set()
+        threading.Thread(target=self._preparar, daemon=True).start()
+
+    def _tentar_de_novo(self):
+        if self.pendente and not self.gravando:
+            self.mostrar("processando", "Transcrevendo")
+            self.trabalhos.put((*self.pendente, True))
 
     # ---------- gravação ----------
     def _controlar(self):
@@ -194,16 +230,18 @@ class App:
         threading.Thread(target=self._aquecer, args=(self.destino, modo == "pergunta"), daemon=True).start()
 
     def _aquecer(self, destino, pergunta=False):
+        if not self.editor:
+            return
         try:
             self.editor.aquecer(destino, self.cfg["vocabulario"], pergunta)
         except ErroLLM as e:
-            log.warning("aquecimento do modelo falhou: %s", e)
+            log.warning("aquecimento do modelo falhou: %s", e.para_log)
 
     def _manter_carregado(self):
         """Pedidos mínimos a cada 10 min impedem o servidor de descarregar o modelo. Só roda com o app aberto."""
         while True:
             self.manter_agora.clear()
-            if self.cfg["manter_llm_carregado"]:      # um por modo, para as instruções de todos ficarem prontas
+            if self.cfg["manter_llm_carregado"] and self.cfg["texto"] == "local":      # um por modo, para as instruções de todos ficarem prontas
                 for destino, pergunta in ((None, False), (self.cfg["idioma_destino"], False), (None, True)):
                     self._aquecer(destino, pergunta)
             self.manter_agora.wait(INTERVALO_MANTER_S)
@@ -227,10 +265,18 @@ class App:
                 log.exception("falha no processamento")
                 self.mostrar("erro", str(e)[:42] or "Erro (veja typeless-alternative.log)", 4000)
 
-    def processar(self, audio, modo, destino, selecao):
+    def processar(self, audio, modo, destino, selecao, copiar=False):
+        """Com copiar, o texto vai só para a área de transferência: numa nova tentativa o cursor já está em outro lugar."""
         t0 = time.perf_counter()
         vocabulario = self.cfg["vocabulario"]
-        bruto, palavras = self.transcritor.transcrever(audio, self.cfg["idioma_fala"], vocabulario)
+        try:
+            bruto, palavras = self.transcritor.transcrever(audio, self.cfg["idioma_fala"], vocabulario)
+        except ErroLLM as e:         # sem isto, uma queda da internet jogaria fora o que foi dito
+            log.error("transcrição falhou: %s", e.para_log)
+            self.pendente = (audio, modo, destino, selecao)
+            self.mostrar("erro", f"{e.curto}: gravação guardada"[:44], 6000)
+            return
+        self.pendente = None
         t1 = time.perf_counter()
         if not bruto:
             self.mostrar("erro", "Não ouvi nada", 1800)
@@ -247,18 +293,22 @@ class App:
         try:
             final = self.editor.editar(self.ultima_com_tom, destino, vocabulario)
         except ErroLLM as e:
-            log.error("modelo de texto falhou: %s", e)
+            log.error("modelo de texto falhou: %s", e.para_log)
             if destino:      # colar em português no lugar da tradução seria pior do que não colar
-                self.mostrar("erro", "Modelo fora do ar: não traduzi", 4000)
+                self.mostrar("erro", f"{e.curto}: não traduzi"[:44], 4000)
                 return
-            final, aviso = bruto, "Modelo fora do ar: colei sem formatar"
+            final, aviso = bruto, f"{e.curto}: não formatei"[:44]
         t2 = time.perf_counter()
         self.ultimo_texto = final
-        colar.colar(final)
+        if copiar:
+            colar.copiar(final)
+        else:
+            colar.colar(final)
         log.info("áudio %.1fs | transcrição %.1fs (%s) | texto %.1fs%s", len(audio) / TAXA, t1 - t0,
                  self.transcritor.onde, t2 - t1, marcas)
         if not self.gravando:
-            self.mostrar("erro", aviso, 4000) if aviso else self.mostrar("ok", "Pronto", 700)
+            self.mostrar("erro", aviso, 4000) if aviso else self.mostrar(
+                "ok", "Copiado: cole com Ctrl+V" if copiar else "Pronto", 4000 if copiar else 700)
 
     def _marcar_tom(self, audio, palavras):
         """Atualiza ultima_com_tom e devolve um resumo para o log."""
@@ -297,9 +347,8 @@ class App:
         try:
             tipo, final = self.editor.perguntar(pedido, texto_sel, ao_escrever)
         except ErroLLM as e:
-            log.error("pergunta falhou: %s", e)
-            grande = "grande demais" in str(e)
-            self.mostrar("erro", "Seleção grande demais" if grande else "Modelo fora do ar: sem resposta", 4000)
+            log.error("pergunta falhou: %s", e.para_log)
+            self.mostrar("erro", e.curto, 4000)
             return
         self.ultimo_texto = final
         if tipo == "COLAR" and colar.janela_em_foco() == janela:
@@ -313,19 +362,29 @@ class App:
 
     # ---------- ciclo de vida ----------
     def executar(self):
-        self.mostrar("processando", "Carregando o Whisper")
-        threading.Thread(target=self._preparar, daemon=True).start()
         self.bandeja.run_detached()
+        if self.cfg["transcricao"] and self.cfg["texto"]:
+            self._usar_provedores()
+        else:
+            self.abrir_provedores()
         self._bombear()
         self.raiz.mainloop()
 
     def _preparar(self):
+        with self.preparo:
+            self._carregar_e_ligar()
+
+    def _carregar_e_ligar(self):
         try:
             self.transcritor.carregar()
         except Exception as e:
             log.exception("não foi possível carregar o Whisper")
             self.mostrar("erro", f"Whisper: {e}"[:42], 8000)
             return
+        if self.ligado:
+            self.mostrar("ok", "Provedores atualizados", 2000)
+            return
+        self.ligado = True
         threading.Thread(target=self._controlar, daemon=True).start()
         threading.Thread(target=self._trabalhar, daemon=True).start()
         threading.Thread(target=self._manter_carregado, daemon=True).start()
@@ -335,7 +394,7 @@ class App:
             log.error(self.gancho.erro)
             self.mostrar("erro", "Atalho não funcionou", 8000)
             return
-        log.info("pronto; Whisper em %s", self.transcritor.onde)
+        log.info("pronto; transcrição em %s, texto em %s", self.transcritor.onde, self.cfg["texto"])
         nome = NOMES_TECLA.get(self.cfg["tecla"], self.cfg["tecla"])
         self.mostrar("ok", f"Pronto: toque {nome} e fale", 3000)
 

@@ -1,6 +1,6 @@
 # Typeless Alternative
 
-Speak, and clean, formatted or translated text is pasted into whatever program you are using. Or ask, and read the answer. Everything runs on your computer: Whisper transcribes your voice, and a local model of your choice handles the text.
+Speak, and clean, formatted or translated text is pasted into whatever program you are using. Or ask, and read the answer. Whisper transcribes your voice on your computer, if it is capable enough, or a provider does it. The text is handled by the provider you choose, including through your own ChatGPT subscription.
 
 It is an open alternative to subscription dictation apps such as Typeless. Independent project, not affiliated with Typeless or the company behind it.
 
@@ -15,19 +15,26 @@ It is an open alternative to subscription dictation apps such as Typeless. Indep
 
 ## Install
 
-You need Windows 11, Python 3.12 or newer, and a local server with an OpenAI-compatible API (llama.cpp, Ollama, LM Studio). An NVIDIA GPU is recommended.
+You need Windows 11 and Python 3.12 or newer.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\instalar.ps1
 ```
 
-Add `-IniciarComWindows` to start it with Windows. Then open "Typeless Alternative" from the Start menu, click the microphone icon near the clock, choose **Abrir config.json**, and set `servidor_llm` (Ollama: `http://127.0.0.1:11434/v1`, LM Studio: `http://127.0.0.1:1234/v1`) and `modelo_llm`. Quit from the icon and open it again.
+Add `-IniciarComWindows` to start it with Windows. The installer checks whether your computer can run Whisper by timing a real sentence, then opens a window with two independent choices. You can change them later under **Provedores...** in the microphone icon near the clock.
 
-It was tested for real only with `llama-server` and a 35B Qwen on an RTX 3080 Ti Laptop. The other servers were only simulated in the automated tests.
+| | Options |
+|---|---|
+| Transcription | local Whisper (if it passed the check), Groq, OpenRouter, Gemini, Grok (xAI), OpenAI |
+| Text | ChatGPT subscription (Plus or Pro), or OpenRouter (browser sign-in or key), or an API key for Gemini, OpenAI, Claude or Grok, or a local OpenAI-compatible server |
+
+Only ChatGPT offers an [official sign-in](https://developers.openai.com/siwc/token-sharing-open-source/) that lets open-source programs use your own subscription. Anthropic [does not allow it](https://code.claude.com/docs/en/legal-and-compliance), and xAI limits it to [partners](https://docs.grok.com/build/agents-window/security/oauth-applications.md), so Claude and Grok need an API key, billed separately. The Antigravity [terms](https://antigravity.google/terms) also forbid it; use a Gemini API key instead, which Google AI Pro and Ultra [monthly credits](https://aistudio.google.com/docs/google-ai-plans) can pay for. On the Gemini free tier, Google may use and review what you send.
+
+Tested for real: Windows 11, local Whisper on GPU and CPU, and `llama-server` with a 35B Qwen. For the online providers, only the addresses and the rejection of an invalid key were checked. The rest, including the ChatGPT and OpenRouter sign-ins, was tested against simulated servers.
 
 ## Privacy
 
-Audio stays in memory and is discarded after transcription. Text goes only to the address in `servidor_llm`. The log keeps times and errors, never what you said. The global shortcut requires receiving keyboard events from Windows; other keys are not recorded.
+With local Whisper, audio never leaves your computer. Otherwise it is sent to the transcription provider you chose, and text goes to the text provider you chose. Audio is kept in memory only. Keys are encrypted by Windows for your user account. The log keeps times and errors, never what you said. The global shortcut requires receiving keyboard events from Windows; other keys are not recorded.
 
 See the [Portuguese README](README.md) for settings, known limits and development notes.
 

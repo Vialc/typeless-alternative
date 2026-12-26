@@ -1,12 +1,8 @@
-"""Limpeza, formatação e tradução da fala, e respostas a perguntas, com um modelo local.
-
-Fala com qualquer servidor compatível com a API da OpenAI: llama.cpp (llama-server), Ollama, LM Studio...
-"""
+"""Limpeza, formatação e tradução da fala, e respostas a perguntas, com o modelo de texto escolhido."""
 import datetime
-import json
 import re
-import urllib.error
-import urllib.request
+
+from provedores import ErroLLM
 
 REGRAS = """Você é o editor de um aplicativo de escrita por voz. Você recebe, entre as marcas <transcricao> e </transcricao>, a transcrição bruta do que o usuário falou, e devolve o texto que ele teria escrito com calma, pronto para colar.
 
@@ -117,10 +113,6 @@ DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-
 LIMITE_SELECAO = 24_000      # caracteres; o servidor divide 32 mil tokens entre todos os pedidos
 
 
-class ErroLLM(Exception):
-    codigo = None        # código HTTP, quando o servidor respondeu
-
-
 def _sem_raciocinio(texto):
     """Tira o bloco <think> dos modelos que raciocinam mesmo quando se pede que não. Aberto e sem fim: ainda não há resposta."""
     texto = texto.lstrip()
@@ -130,36 +122,8 @@ def _sem_raciocinio(texto):
 
 
 class Editor:
-    def __init__(self, servidor, modelo):
-        self.servidor, self.modelo = servidor.rstrip("/"), modelo
-        self._so_o_basico = False       # o servidor recusou os campos opcionais
-        # sem proxy: o servidor é local, e um proxy corporativo quebraria a chamada
-        self._http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    def _pedir(self, rota, corpo=None, prazo=120, ler=json.load):
-        dados = json.dumps(corpo).encode() if corpo is not None else None
-        req = urllib.request.Request(self.servidor + rota, dados, {"Content-Type": "application/json"})
-        try:
-            with self._http.open(req, timeout=prazo) as r:
-                return ler(r)
-        except urllib.error.HTTPError as e:
-            erro = ErroLLM(f"HTTP {e.code}: {e.read()[:300].decode(errors='replace')}")
-            erro.codigo = e.code
-            raise erro from e
-        except (OSError, ValueError) as e:
-            raise ErroLLM(str(e)) from e
-
-    def _modelo_em_uso(self):
-        """Aproveita o modelo que o servidor diz já ter carregado (llama-server), para não derrubar outro cliente."""
-        modelos = [m for m in self._pedir("/models", prazo=5).get("data") or [] if "embed" not in m["id"].lower()]
-        for m in modelos:
-            if (m.get("status") or {}).get("value") in ("loaded", "loading"):
-                return m["id"]
-        if self.modelo:
-            return self.modelo
-        if not modelos:
-            raise ErroLLM("o servidor não tem nenhum modelo")
-        return modelos[0]["id"]
+    def __init__(self, provedor):
+        self.provedor = provedor
 
     @staticmethod
     def _mensagens(transcricao, idioma_destino, vocabulario):
@@ -195,26 +159,11 @@ class Editor:
             msgs += [usuario(sel, ped), {"role": "assistant", "content": saida}]
         return msgs + [usuario(selecao, pedido)]
 
-    def _gerar(self, mensagens, max_tokens, ler=json.load):
-        corpo = {"model": self._modelo_em_uso(), "messages": mensagens, "max_tokens": max_tokens,
-                 "stream": ler is not json.load, "temperature": 0.2, "top_p": 0.8}
-        if not self._so_o_basico:
-            # sem raciocínio, para responder rápido: o primeiro campo é do Ollama, o segundo do llama-server
-            extras = {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False},
-                      "top_k": 20, "cache_prompt": True}
-            try:
-                return self._pedir("/chat/completions", corpo | extras, ler=ler)
-            except ErroLLM as e:
-                if e.codigo not in (400, 422):
-                    raise
-        resposta = self._pedir("/chat/completions", corpo, ler=ler)
-        self._so_o_basico = True
-        return resposta
-
     def aquecer(self, idioma_destino=None, vocabulario=(), pergunta=False):
-        """Carrega o modelo e deixa as instruções em cache enquanto o usuário ainda está falando."""
-        self._gerar(self._mensagens_pergunta("oi") if pergunta
-                    else self._mensagens("oi", idioma_destino, vocabulario), 1)
+        """Num modelo local, carrega-o e deixa as instruções em cache enquanto o usuário ainda está falando."""
+        if self.provedor.aquece:
+            self.provedor.gerar(self._mensagens_pergunta("oi") if pergunta
+                                else self._mensagens("oi", idioma_destino, vocabulario), 1)
 
     def perguntar(self, pedido, selecao="", ao_escrever=lambda texto: True) -> tuple:
         """Devolve (tipo, texto), com tipo "JANELA" ou "COLAR".
@@ -222,11 +171,9 @@ class Editor:
         Uma JANELA é entregue aos poucos em ao_escrever(texto_até_agora); se ela devolver False, a geração para.
         """
         if len(selecao) > LIMITE_SELECAO:
-            raise ErroLLM("a seleção é grande demais")
-        partes, motivo = [], None
-
-        def separar():
-            bruto = _sem_raciocinio("".join(partes))
+            raise ErroLLM("a seleção é grande demais", "Seleção grande demais")
+        def separar(bruto):
+            bruto = _sem_raciocinio(bruto)
             primeira, quebra, resto = bruto.partition("\n")
             tipo = primeira.strip(" *:.").upper()
             if tipo in ("JANELA", "COLAR"):
@@ -234,24 +181,12 @@ class Editor:
             # sem a palavra combinada, vai para a janela: colar algo inesperado seria pior
             return ("JANELA", bruto.strip()) if quebra or len(bruto) > 12 else (None, "")
 
-        def ler(resposta):
-            nonlocal motivo
-            for linha in resposta:
-                if not linha.startswith(b"data: ") or linha.strip() == b"data: [DONE]":
-                    continue
-                evento = json.loads(linha[6:])
-                if "error" in evento:
-                    raise ErroLLM(str(evento["error"])[:300])
-                for escolha in evento.get("choices", []):
-                    partes.append(escolha.get("delta", {}).get("content") or "")
-                    motivo = escolha.get("finish_reason") or motivo
-                tipo, texto = separar()
-                if tipo == "JANELA" and texto and ao_escrever(texto) is False:
-                    motivo = "stop"
-                    return
+        def ao_receber(bruto):
+            tipo, texto = separar(bruto)
+            return ao_escrever(texto) if tipo == "JANELA" and texto else True
 
-        self._gerar(self._mensagens_pergunta(pedido, selecao), 1500 + len(selecao), ler)
-        tipo, texto = separar()
+        bruto, motivo = self.provedor.gerar(self._mensagens_pergunta(pedido, selecao), 1500 + len(selecao), ao_receber)
+        tipo, texto = separar(bruto)
         if not texto:
             raise ErroLLM("o modelo devolveu uma resposta vazia")
         if motivo != "stop":
@@ -262,10 +197,10 @@ class Editor:
 
     def editar(self, transcricao, idioma_destino=None, vocabulario=()) -> str:
         limite = 400 + len(transcricao)     # folga ampla: 1 token cobre uns 3 a 4 caracteres
-        escolha = self._gerar(self._mensagens(transcricao, idioma_destino, vocabulario), limite)["choices"][0]
-        saida = re.sub(r"</?transcricao>|\[/?(?:tom baixo|ênfase|pausa)\] ?", "", _sem_raciocinio(escolha["message"].get("content") or "")).strip()
+        bruto, motivo = self.provedor.gerar(self._mensagens(transcricao, idioma_destino, vocabulario), limite)
+        saida = re.sub(r"</?transcricao>|\[/?(?:tom baixo|ênfase|pausa)\] ?", "", _sem_raciocinio(bruto)).strip()
         if not saida:
             raise ErroLLM("o modelo devolveu uma resposta vazia")
-        if escolha.get("finish_reason") == "length":
+        if motivo != "stop":
             raise ErroLLM("a resposta do modelo foi cortada")
         return saida

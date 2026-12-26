@@ -8,9 +8,10 @@ import datetime as d
 import configuracao
 from avaliar_perguntas import EMAIL
 from avaliar_texto import CASOS, TONS
+from provedores import criar
 from texto import Editor
 
-cfg = configuracao.carregar(); ed = Editor(cfg["servidor_llm"], cfg["modelo_llm"]); VEZES = 3
+cfg = configuracao.carregar(); ed = Editor(criar(cfg)); VEZES = 3
 hoje = d.date.today(); sextas = [hoje + d.timedelta(n) for n in range(1, 30) if (hoje + d.timedelta(n)).weekday() == 4]
 caso = lambda lista, nome: next(c for c in lista if c[0].startswith(nome))
 P = [("corrige os erros", "nós vai entregar os relatorio na sesta, se não houver nenhum impecilho", "COLAR", "empecilho"),

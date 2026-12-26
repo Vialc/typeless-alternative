@@ -5,12 +5,13 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.stdout.reconfigure(encoding="utf-8")
 import numpy as np
 import configuracao
+from provedores import criar
 from texto import Editor
 from voz import Transcritor
 
 from ponta_a_ponta_audio import ler
 
-cfg = configuracao.carregar(); tr = Transcritor(); ed = Editor(cfg["servidor_llm"], cfg["modelo_llm"])
+cfg = configuracao.carregar(); tr = Transcritor(); ed = Editor(criar(cfg))
 t = time.perf_counter(); tr.carregar(); print(f"Whisper em {tr.onde}, carregado em {time.perf_counter()-t:.1f}s")
 for nome, destino in (("fala", None), ("traducao", "inglês")):
     audio = ler(nome)

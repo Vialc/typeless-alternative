@@ -3,7 +3,8 @@ import json, sys, threading, unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from texto import Editor, ErroLLM
+from provedores import ErroLLM, Local
+from texto import Editor
 
 EXTRAS = {"reasoning_effort", "chat_template_kwargs", "top_k", "cache_prompt"}
 
@@ -23,8 +24,6 @@ class Servidor(BaseHTTPRequestHandler):
         c = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); self.pedidos.append(c)
         if self.recusa_extras and EXTRAS & c.keys():
             return self.responder(400, b'{"error": "unknown field"}')
-        if not c["stream"]:
-            return self.responder(200, json.dumps({"choices": [{"message": {"content": self.saida}, "finish_reason": self.fim}]}).encode())
         partes = [self.saida[i:i + 3] for i in range(0, len(self.saida), 3)]
         ev = [{"choices": [{"delta": {"content": p}}]} for p in partes] + [{"choices": [{"delta": {}, "finish_reason": self.fim}]}]
         self.responder(200, b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in ev) + b"data: [DONE]\n\n")
@@ -34,20 +33,20 @@ class Texto(unittest.TestCase):
     def setUp(self):
         self.s = type("S", (Servidor,), {"modelos": [{"id": "m"}], "pedidos": []})
         self.http = HTTPServer(("127.0.0.1", 0), self.s)
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
-        self.ed = Editor(f"http://127.0.0.1:{self.http.server_port}/v1/", None)
+        threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+        self.ed = Editor(Local(f"http://127.0.0.1:{self.http.server_port}/v1/"))
 
     def tearDown(self):
         self.http.shutdown(); self.http.server_close()
 
     def test_escolha_do_modelo(self):
         self.s.modelos = [{"id": "text-embedding-x"}, {"id": "a"}, {"id": "b"}]
-        self.assertEqual(self.ed._modelo_em_uso(), "a")          # LM Studio: pula os de embedding
-        self.ed.modelo = "b"; self.assertEqual(self.ed._modelo_em_uso(), "b")
+        self.assertEqual(self.ed.provedor._modelo_em_uso(), "a")          # LM Studio: pula os de embedding
+        self.ed.provedor.modelo = "b"; self.assertEqual(self.ed.provedor._modelo_em_uso(), "b")
         self.s.modelos = [{"id": "b", "status": {"value": "unloaded"}}, {"id": "c", "status": {"value": "loaded"}}]
-        self.assertEqual(self.ed._modelo_em_uso(), "c")          # llama-server: o que já está carregado
-        self.ed.modelo = None; self.s.modelos = []
-        self.assertRaises(ErroLLM, self.ed._modelo_em_uso)
+        self.assertEqual(self.ed.provedor._modelo_em_uso(), "c")          # llama-server: o que já está carregado
+        self.ed.provedor.modelo = None; self.s.modelos = []
+        self.assertRaises(ErroLLM, self.ed.provedor._modelo_em_uso)
 
     def test_servidor_que_recusa_campos_extras(self):
         self.s.recusa_extras, self.s.saida = True, "Olá."
@@ -82,7 +81,7 @@ class Texto(unittest.TestCase):
         self.assertEqual(self.ed.perguntar("?")[0], "JANELA")
 
     def test_servidor_desligado(self):
-        self.assertRaises(ErroLLM, Editor("http://127.0.0.1:9/v1", None).editar, "oi")
+        self.assertRaises(ErroLLM, Editor(Local("http://127.0.0.1:9/v1")).editar, "oi")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.stdout.reconfigure(encoding="utf-8")
 import configuracao
+from provedores import criar
 from texto import Editor
 
 CASOS = [
@@ -44,7 +45,7 @@ if __name__ == "__main__":
     from concurrent.futures import ThreadPoolExecutor
     if sys.argv[1:] == ["tons"]: CASOS = TONS      # sem argumento: as falas comuns
     cfg = configuracao.carregar()
-    ed = Editor(cfg["servidor_llm"], cfg["modelo_llm"])
+    ed = Editor(criar(cfg))
     print("perfil:", ed._modelo_em_uso())
     t = time.perf_counter()
     with ThreadPoolExecutor(4) as grupo:      # o perfil Balanced atende 4 pedidos por vez

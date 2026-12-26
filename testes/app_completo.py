@@ -3,9 +3,10 @@ import json, os, sys, tempfile, threading, time, tkinter as tk
 from pathlib import Path
 RAIZ = Path(__file__).parents[1]
 sys.path[:0] = [str(RAIZ), str(RAIZ / "testes")]
-sys.stdout.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 from configuracao import PADRAO
 cfg = dict(PADRAO); cfg["tecla"] = sys.argv[1] if len(sys.argv) > 1 else "F13"
+cfg |= {"transcricao": "local", "whisper_local": "large-v3-turbo", "texto": "local"}
 arq = Path(tempfile.mkdtemp()) / "config.json"; arq.write_text(json.dumps(cfg), encoding="utf-8")
 os.environ["TYPELESS_ALTERNATIVE_CONFIG"] = str(arq); import configuracao; configuracao.ARQUIVO = arq
 import ctypes, logging
@@ -59,7 +60,7 @@ def roteiro():
         cenario("pedido sobre a seleção", "pergunta_edicao", pergunta=True, texto="Oi João, a reunião de quinta foi cancelada, tá? A gente remarca.")
         if "rapido" in sys.argv: return
         cenario("fala", "fala"); cenario("tradução", "traducao", shift=True)
-        a.editor.servidor = "http://127.0.0.1:9/v1"
+        a.editor.provedor.servidor = "http://127.0.0.1:9/v1"
         cenario("modelo fora, fala", "fala"); cenario("modelo fora, tradução", "traducao", shift=True)
         cenario("modelo fora, pergunta", "pergunta", pergunta=True)
     finally: a.interface.put(a.sair)

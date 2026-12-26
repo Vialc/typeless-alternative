@@ -4,6 +4,7 @@ from pathlib import Path
 RAIZ = Path(__file__).parents[1]; sys.path.insert(0, str(RAIZ))
 from configuracao import PADRAO
 cfg = dict(PADRAO); cfg["tecla"] = "F13"
+cfg |= {"transcricao": "local", "whisper_local": "large-v3-turbo", "texto": "local"}
 arq = Path(tempfile.mkdtemp()) / "config.json"; arq.write_text(json.dumps(cfg), encoding="utf-8")
 os.environ["TYPELESS_ALTERNATIVE_CONFIG"] = str(arq); import configuracao; configuracao.ARQUIVO = arq
 import app as modulo

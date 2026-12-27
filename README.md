@@ -80,9 +80,11 @@ São duas escolhas independentes. Para mudar depois, clique no ícone de microfo
 | [OpenAI](https://platform.openai.com/api-keys) | chave, por uso | `gpt-6-luna` |
 | [Claude](https://platform.claude.com/settings/keys) | chave, por uso | `claude-opus-5-6` |
 | [Grok](https://console.x.ai/team/default/api-keys) | chave, por uso | `grok-4.3` |
-| Modelo no seu computador | nenhum | o que estiver aberto no servidor |
+| Modelo no seu computador | nenhum | o que estiver carregado no servidor |
 
 Preços consultados em dezembro de 2026; confira no site de cada um.
+
+**Escolher o modelo:** em **Provedores...**, a lista **Modelo** mostra os que a sua conta, ou o seu servidor, oferece naquele momento. No ChatGPT e no modelo do seu computador, **Automático** deixa o programa escolher. Em provedores com muitos modelos, digite uma parte do nome para filtrar.
 
 **Por que só o ChatGPT aceita a assinatura?** A OpenAI tem um [login oficial](https://developers.openai.com/siwc/token-sharing-open-source/) para programas abertos usarem o plano da própria pessoa. A Anthropic [não permite](https://code.claude.com/docs/en/legal-and-compliance) que outros programas usem o login do Claude, e a xAI só libera o do Grok para [parceiros](https://docs.grok.com/build/agents-window/security/oauth-applications.md). Nesses dois, a chave é cobrada à parte da assinatura. A assinatura do ChatGPT também não cobre a transcrição.
 
@@ -99,7 +101,7 @@ Preços consultados em dezembro de 2026; confira no site de cada um.
 ### O que foi testado de verdade
 
 - Windows 11, RTX 3080 Ti Laptop, Whisper na placa e no processador, `llama-server` com um Qwen de 35B.
-- Nos provedores da internet, só os endereços e a recusa de uma chave inválida. O resto, inclusive os logins do ChatGPT e do OpenRouter, foi testado com servidores simulados, a partir da documentação. Relatos são bem-vindos nas issues.
+- O login do ChatGPT, com uma conta real. Nos outros provedores da internet, só os endereços e a recusa de uma chave inválida; o resto, inclusive o login do OpenRouter, foi testado com servidores simulados, a partir da documentação. Relatos são bem-vindos nas issues.
 
 ## Ajustes
 
@@ -110,7 +112,7 @@ Os principais estão no menu do ícone: idioma de destino, idioma falado, microf
 | `vocabulario` | nomes e siglas que saem errados, ex.: `["Kubernetes", "Marina Sá"]` |
 | `perceber_tom` | usa altura, volume e pausas da voz para pontuar |
 | `manter_llm_carregado` | só para modelo no seu computador: evita a espera de recarregar, mas ocupa a memória de vídeo |
-| `modelos` | modelo de cada provedor de texto, ex.: `{"openai": "gpt-6.1-terra"}` |
+| `modelos` | modelo de cada provedor de texto, ex.: `{"openai": "gpt-6.1-terra"}`. É mais fácil escolher em **Provedores...** |
 | `limite_gravacao_s` | duração máxima de uma gravação |
 
 - **Regras de limpeza, tradução e resposta:** `texto.py`.

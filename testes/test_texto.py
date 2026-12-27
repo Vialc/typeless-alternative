@@ -42,11 +42,10 @@ class Texto(unittest.TestCase):
     def test_escolha_do_modelo(self):
         self.s.modelos = [{"id": "text-embedding-x"}, {"id": "a"}, {"id": "b"}]
         self.assertEqual(self.ed.provedor._modelo_em_uso(), "a")          # LM Studio: pula os de embedding
-        self.ed.provedor.modelo = "b"; self.assertEqual(self.ed.provedor._modelo_em_uso(), "b")
         self.s.modelos = [{"id": "b", "status": {"value": "unloaded"}}, {"id": "c", "status": {"value": "loaded"}}]
         self.assertEqual(self.ed.provedor._modelo_em_uso(), "c")          # llama-server: o que já está carregado
-        self.ed.provedor.modelo = None; self.s.modelos = []
-        self.assertRaises(ErroLLM, self.ed.provedor._modelo_em_uso)
+        self.s.modelos = []; self.assertRaises(ErroLLM, self.ed.provedor._modelo_em_uso)
+        self.ed.provedor.modelo = "b"; self.assertEqual(self.ed.provedor._modelo_em_uso(), "b")      # a escolha da pessoa vale mais
 
     def test_servidor_que_recusa_campos_extras(self):
         self.s.recusa_extras, self.s.saida = True, "Olá."

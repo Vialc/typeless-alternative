@@ -148,6 +148,50 @@ class Texto(Base):
         self.assertFalse(any(p.aquece for p in provedores.TIPOS.values()))       # nunca gastar créditos sem a pessoa falar
 
 
+class Listas(Base):
+    """Cada provedor lista de um jeito; só interessam os modelos que escrevem texto."""
+    def listar(self, classe, resposta, atributo="LISTA"):
+        self.respostas = [json.dumps(resposta).encode()]
+        with mock.patch.object(classe, atributo, self.url + "/v1/models" if atributo == "LISTA" else self.url): return provedores.listar(next(n for n, c in provedores.TIPOS.items() if c is classe))
+    ids = lambda self, *nomes: [{"id": n} for n in nomes]
+
+    def test_openai(self):
+        r = self.listar(provedores.OpenAI, {"data": [{"id": "gpt-6-luna", "created": 1}, {"id": "gpt-6.3-astra", "created": 9}, *self.ids("gpt-6-luna-2026-05-01", "gpt-4-0613", "gpt-image-2", "gpt-4o-transcribe", "gpt-realtime", "text-embedding-3-small")]}, "URL")
+        self.assertEqual([m for m, _ in r], ["gpt-6.3-astra", "gpt-6-luna"]); self.assertEqual((self.pedidos[0][0], self.pedidos[0][1]["Authorization"]), ("/models", "Bearer chave-openai"))
+
+    def test_grok(self):
+        r = self.listar(provedores.Grok, {"models": [{"id": "grok-4.7", "output_modalities": ["text"]}, {"id": "grok-imagine", "output_modalities": ["image"]}]})
+        self.assertEqual(r, [("grok-4.7", "grok-4.7")])
+
+    def test_gemini_sem_a_chave_no_endereco(self):
+        m = lambda n, *u: {"name": "models/" + n, "supportedGenerationMethods": u}
+        r = self.listar(provedores.Gemini, {"models": [m("gemini-3.5-flash-lite", "generateContent"), m("gemini-3.8-flash", "generateContent"), m("gemini-3-flash-image", "generateContent"), m("gemini-embedding-2", "embedContent"), m("gemma-4", "generateContent")]})
+        self.assertEqual([m for m, _ in r], ["gemini-3.8-flash", "gemini-3.5-flash-lite"]); self.assertNotIn("chave-gemini", self.pedidos[0][0])
+
+    def test_openrouter_com_preco_e_sem_chave(self):
+        m = lambda n, entra, sai, saida=("text",): {"id": n, "architecture": {"output_modalities": list(saida)}, "pricing": {"prompt": entra, "completion": sai}}
+        r = dict(self.listar(provedores.OpenRouter, {"data": [m("z/b", "0.0000003", "0.0000012"), m("a/b:free", "0", "0"), m("a/b:batch", "1", "1"), m("a/auto", "-1", "-1"), m("a/foto", "1", "1", ("image", "text"))]}))
+        self.assertEqual(r, {"a/auto": "a/auto  (preço varia)", "a/b:free": "a/b:free  (grátis)", "z/b": "z/b  (US$ 0,30 + 1,20 por milhão)"}); self.assertNotIn("Authorization", self.pedidos[0][1])
+
+    def test_claude_so_com_os_que_aceitam_effort(self):
+        m = lambda n, sim: {"type": "model", "id": n, "display_name": n, "created_at": "2026-01-01T00:00:00Z", "capabilities": {"effort": {"supported": sim, **{k: {"supported": sim} for k in ("low", "medium", "high", "xhigh", "max")}}}}
+        r = self.listar(provedores.Claude, {"data": [m("claude-opus-5-6", True), m("claude-haiku-4-5", False)], "has_more": False, "first_id": None, "last_id": None}, "URL")
+        self.assertEqual([m for m, _ in r], ["claude-opus-5-6"])
+        with mock.patch.object(provedores.Claude, "URL", self.url):
+            self.respostas = [(401, b'{"type":"error","error":{"type":"authentication_error","message":"x"}}')]
+            with self.assertRaises(ErroLLM) as c: provedores.listar("claude")
+        self.assertEqual(c.exception.curto, "Chave recusada")
+        com = lambda n: bool(provedores.Claude.COM_RESERVA.match(n))
+        self.assertEqual([com(n) for n in ("claude-opus-5-6", "claude-opus-5", "claude-sonnet-5-6", "claude-fable-5-2", "claude-sonnet-5", "claude-opus-4-8", "claude-haiku-5-5")], [True] * 4 + [False] * 3)
+
+    def test_local_respeita_a_escolha_e_no_automatico_usa_o_carregado(self):
+        lista = json.dumps({"data": [{"id": "a", "status": {"value": "unloaded"}}, {"id": "b", "status": {"value": "loaded"}}, {"id": "nomic-embed"}]}).encode()
+        self.respostas = lambda rota, _: lista if rota == "/models" else sse({"choices": [{"delta": {"content": "Oi."}, "finish_reason": "stop"}]})
+        self.assertEqual([m for m, _ in provedores.listar("local", self.url)], ["a", "b"])
+        for escolha, usado in (("a", "a"), (None, "b")):
+            Editor(provedores.Local(self.url, escolha)).editar("oi"); self.assertEqual(self.corpo()["model"], usado)
+
+
 class Plano(Base):
     PROIBIDOS = {"background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "temperature", "top_p", "truncation", "user", "previous_response_id"}
 
@@ -185,7 +229,7 @@ class Plano(Base):
             return json.dumps({"access_token": f"acesso{self.renovacoes}", "refresh_token": f"renova{self.renovacoes}", "expires_in": 3600,
                                "scope": self.escopo, "id_token": self.id_token() if "code" in c else ""}).encode()
         if rota.endswith("/revoke"): return b""
-        if rota == "/models": return b'{"models":[{"slug":"gpt-6.2-sol","visibility":"list"},{"slug":"gpt-6-luna","visibility":"list"},{"slug":"gpt-6-mini","visibility":"hide"}]}'
+        if rota == "/models": return b'{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2 Sol","visibility":"list"},{"slug":"gpt-6-luna","visibility":"list"},{"slug":"gpt-6-mini","visibility":"hide"}]}'
         return responses("Olá.")
 
     def navegador(self, url):
@@ -207,6 +251,8 @@ class Plano(Base):
         c = self.corpo(); self.assertFalse(self.PROIBIDOS & c.keys()); self.assertEqual((c["model"], c["store"], c["stream"], len(c["input"])), ("gpt-6-luna", False, True, 1))
         self.assertIn("<saida>", c["instructions"]); aparelho = self.aut["ext_agent_host_id"]
         self.entrar(); self.assertEqual((self.aut["client_id"], self.aut["ext_agent_host_id"]), ("oaiapp_1", aparelho)); self.assertNotIn("agent_name_hint", self.aut)
+        self.assertEqual(provedores.listar("chatgpt"), [("gpt-6.2-sol", "GPT-6.2 Sol"), ("gpt-6-luna", "gpt-6-luna")])
+        Editor(provedores.ChatGPT("gpt-6.2-sol")).editar("oi"); self.assertEqual(self.corpo()["model"], "gpt-6.2-sol")
         chatgpt.sair(); self.assertFalse(chatgpt.conectado()); self.assertEqual(self.pedidos[-1][0], "/api/accounts/oauth/revoke")
 
     def test_login_que_nao_vale(self):
@@ -301,10 +347,37 @@ class Transcricao(Base):
 
 
 class Janela(Base):
+    def test_seletor_de_modelos(self):
+        import tkinter as tk
+        import janela_provedores as jp
+        raiz = tk.Tk(); raiz.withdraw(); self.addCleanup(raiz.destroy)
+        listas = {"chatgpt": [("gpt-6.2-sol", "GPT-6.2 Sol"), ("gpt-6-luna", "GPT-6 Luna")], "local": [("a", "a"), ("b", "b")],
+                  "openai": [("gpt-9", "gpt-9"), ("gpt-6-luna", "gpt-6-luna")], "grok": ErroLLM("x")}
+        def listar(nome, _=None):
+            if isinstance(listas[nome], Exception): raise listas[nome]
+            return listas[nome]
+        with mock.patch.object(jp, "listar", listar), mock.patch.object(chatgpt, "conectado", lambda: True):
+            cfg = {**configuracao.PADRAO, "texto": "chatgpt", "modelos": {"chatgpt": "gpt-6.2-sol"}}
+            j = jp.JanelaProvedores(raiz, cfg); t = j.texto
+            def esperar():
+                fim = time.time() + 10
+                while t.nota["text"].startswith("Buscando") and time.time() < fim: raiz.update(); time.sleep(.01)
+            def ir(nome): t.escolha.set(nome); t.montar(); esperar()
+            def guardado(): c = {**cfg}; t.guardar(c); return c
+            esperar(); self.assertEqual(t.modelo.get(), "GPT-6.2 Sol"); self.assertEqual(t.modelo["values"][1:], ("GPT-6.2 Sol", "GPT-6 Luna")); self.assertEqual(guardado()["modelos"]["chatgpt"], "gpt-6.2-sol")
+            t.modelo.set(t.modelo["values"][0]); self.assertIsNone(guardado()["modelos"]["chatgpt"])
+            ir("local"); self.assertIsNone(guardado()["modelo_llm"]); t.modelo.set("b"); self.assertEqual(guardado()["modelo_llm"], "b")
+            ir("openai"); self.assertEqual(t.modelo["values"], ("gpt-6-luna  (rápido e barato)", "gpt-9")); self.assertEqual(guardado()["modelos"]["openai"], "gpt-6-luna")
+            t.modelo.set("9"); t._filtrar(); self.assertEqual(t.modelo["values"], ("gpt-9",)); t.modelo.set("meu-modelo"); self.assertEqual(guardado()["modelos"]["openai"], "meu-modelo")
+            ir("grok"); self.assertIn("indisponível", t.nota["text"]); self.assertEqual(guardado()["modelos"]["grok"], "grok-4.3")
+            j.fechar()
+        del j, t; gc.collect()
+
     def test_testa_avisa_e_so_salva_se_a_pessoa_insistir(self):
         import tkinter as tk
         import janela_provedores as jp
         raiz = tk.Tk(); raiz.withdraw(); self.addCleanup(raiz.destroy); salvo = []
+        p = mock.patch.object(jp, "listar", lambda *_: []); p.start(); self.addCleanup(p.stop)
         cfg = configuracao.carregar(); j = jp.JanelaProvedores(raiz, cfg, lambda: salvo.append(1))
         def esperar():
             fim = time.time() + 15

@@ -18,7 +18,7 @@ import configuracao
 import openrouter
 import segredos
 from nuvem import TranscritorNuvem
-from provedores import ErroLLM, criar
+from provedores import ErroLLM, criar, listar
 from texto import Editor
 
 # opção -> (título, explicação, chave usada)
@@ -42,13 +42,14 @@ TEXTO = {
 CRIAR_CHAVE = {"groq": "https://console.groq.com/keys", "grok": "https://console.x.ai/team/default/api-keys",
                "openai": "https://platform.openai.com/api-keys", "anthropic": "https://platform.claude.com/settings/keys",
                "openrouter": "https://openrouter.ai/settings/keys", "gemini": "https://aistudio.google.com/apikey"}
-MODELOS = {      # o primeiro é o padrão; dá para digitar outro
+MODELOS = {      # sugestões: aparecem antes da lista do provedor, e a primeira é o padrão
     "openai": [("gpt-6-luna", "rápido e barato"), ("gpt-6.1-terra", "mais capaz")],
     "claude": [("claude-opus-5-6", "melhor texto"), ("claude-sonnet-5-6", "intermediário"), ("claude-haiku-5-5", "rápido e barato")],
     "grok": [("grok-4.3", "rápido e barato")],
     "openrouter": [("openai/gpt-6-luna", "rápido e barato"), ("anthropic/claude-haiku-5.5", "rápido e barato"), ("google/gemini-3.5-flash", "mais capaz")],
     "gemini": [("gemini-3.5-flash-lite", "rápido e barato"), ("gemini-3.8-flash", "mais capaz")],
 }
+AUTOMATICO = {"chatgpt": "Automático (o mais leve do seu plano)", "local": "Automático (o que estiver carregado)"}
 USO_CHATGPT = "https://chatgpt.com/settings/usage"
 CERTO, ERRO, NEUTRO = "#1a7f43", "#b3261e", "#5f6673"
 
@@ -118,23 +119,12 @@ class _Bloco:
                           text="Já existe uma chave salva. Deixe o campo vazio para continuar com ela.").pack(anchor="w")
         if self.transcreve:
             return
-        if nome in MODELOS:
-            linha = self._linha("Modelo")
-            opcoes = [f"{m}  ({nota})" for m, nota in MODELOS[nome]]
-            self.modelo = ttk.Combobox(linha, values=opcoes, width=42)
-            salvo = cfg["modelos"].get(nome)
-            self.modelo.set(next((o for o in opcoes if o.split()[0] == salvo), salvo) or opcoes[0])
-            self.modelo.pack(side="left")
-        elif nome == "local":
+        if nome == "local":
             linha = self._linha("Endereço")
             self.servidor = ttk.Entry(linha, width=44)
             self.servidor.insert(0, cfg["servidor_llm"])
             self.servidor.pack(side="left")
-            linha = self._linha("Modelo")
-            self.modelo = ttk.Entry(linha, width=44)
-            self.modelo.insert(0, cfg["modelo_llm"] or "")
-            self.modelo.pack(side="left")
-            ttk.Label(linha, text="vazio = o que estiver aberto", foreground=NEUTRO).pack(side="left", padx=(10, 0))
+            self.servidor.bind("<FocusOut>", lambda _: self.listar())
         elif nome == "chatgpt":
             linha = ttk.Frame(self.campos)
             linha.pack(fill="x", pady=2)
@@ -147,6 +137,69 @@ class _Bloco:
                           activeforeground="#ffffff", relief="flat", padx=14, pady=5, cursor="hand2",
                           command=lambda: self.janela.entrar(self, chatgpt.entrar)).pack(side="left")
                 ttk.Label(linha, text="Abre o navegador para você entrar na sua conta.", foreground=NEUTRO).pack(side="left", padx=10)
+                return
+        self._seletor(nome, cfg["modelo_llm"] if nome == "local" else cfg["modelos"].get(nome))
+
+    # ---------- modelo ----------
+    def _seletor(self, nome, salvo):
+        linha = self._linha("Modelo")
+        self.modelo = ttk.Combobox(linha, width=52, height=16)
+        self.modelo.pack(side="left")
+        self.nota = ttk.Label(linha, foreground=NEUTRO)
+        self.nota.pack(side="left", padx=(10, 0))
+        self._oferecer(nome, [])
+        self.modelo.set(self._rotulo(salvo))
+        if nome == "chatgpt":
+            self.modelo.state(["readonly"])         # só valem os do plano
+        else:                                       # nos outros dá para digitar: filtra a lista, ou usa o nome digitado
+            self.modelo.bind("<KeyRelease>", lambda _: self._filtrar())
+            self.modelo.bind("<<ComboboxSelected>>", lambda _: self.modelo.config(values=list(self.modelos)))
+        self.servidor_listado = None
+        self.listar()
+
+    def _oferecer(self, nome, lista):
+        """Monta self.modelos: o que aparece -> nome do modelo (None = automático)."""
+        notas = dict(MODELOS.get(nome, ()))
+        existentes = {m for m, _ in lista}
+        self.modelos = {AUTOMATICO[nome]: None} if nome in AUTOMATICO else {}
+        self.modelos |= {f"{m}  ({nota})": m for m, nota in notas.items() if not lista or m in existentes}
+        self.modelos |= {rotulo: m for m, rotulo in lista if m not in notas}
+        self.modelo.config(values=list(self.modelos))
+
+    def _rotulo(self, modelo):
+        return next((r for r, m in self.modelos.items() if m == modelo), modelo) or next(iter(self.modelos))
+
+    def _modelo_escolhido(self):
+        texto = self.modelo.get().strip()
+        return self.modelos[texto] if texto in self.modelos else (texto.split() or [None])[0]
+
+    def _filtrar(self):
+        busca = self.modelo.get().strip().lower()
+        self.modelo.config(values=[r for r in self.modelos if busca in r.lower()] or list(self.modelos))
+
+    def listar(self):
+        """Busca no provedor os modelos que esta pessoa pode usar. Sem chave ou sem rede, ficam as sugestões."""
+        nome, caixa, nota = self.escolha.get(), self.modelo, getattr(self, "nota", None)
+        if not caixa or (nome not in ("chatgpt", "local", "openrouter") and not segredos.ler(self.opcoes[nome][2])):
+            return
+        servidor = self.servidor.get().strip() if self.servidor else None
+        if servidor is not None:
+            if servidor == self.servidor_listado or not servidor.startswith(("http://", "https://")):
+                return
+            self.servidor_listado = servidor
+        nota.config(text="Buscando a lista...")
+
+        def depois(r):
+            if self.modelo is not caixa:        # já trocou de opção
+                return
+            if isinstance(r, Exception) or not r:
+                nota.config(text="Lista indisponível agora." if nome == "chatgpt" else "Lista indisponível: digite o nome.")
+                return
+            escolhido = self._modelo_escolhido()
+            self._oferecer(nome, r)
+            caixa.set(self._rotulo(escolhido))
+            nota.config(text="Digite para filtrar." if len(r) > 30 else "")
+        self.janela.buscar(lambda: listar(nome, servidor), depois)
 
     def dizer(self, texto, cor=NEUTRO):
         self.aviso.config(text=texto, foreground=cor)
@@ -176,9 +229,9 @@ class _Bloco:
             return
         cfg["texto"] = nome
         if nome == "local":
-            cfg["servidor_llm"], cfg["modelo_llm"] = self.servidor.get().strip(), self.modelo.get().strip() or None
+            cfg["servidor_llm"], cfg["modelo_llm"] = self.servidor.get().strip(), self._modelo_escolhido()
         elif self.modelo:
-            cfg["modelos"] = {**cfg["modelos"], nome: (self.modelo.get().split() or [None])[0]}
+            cfg["modelos"] = {**cfg["modelos"], nome: self._modelo_escolhido()}
 
 
 class JanelaProvedores:
@@ -224,15 +277,18 @@ class JanelaProvedores:
                 return
 
     def _em_segundo_plano(self, trabalho, depois):
-        """trabalho() fora da interface; depois(resultado ou exceção) de volta nela."""
+        """Como buscar, mas com os botões travados até terminar."""
         self._ocupar(True)
+        self.buscar(trabalho, lambda r: (self._ocupar(False), depois(r)))
 
+    def buscar(self, trabalho, depois):
+        """trabalho() fora da interface; depois(resultado ou exceção) de volta nela."""
         def rodar():
             try:
                 r = trabalho()
             except Exception as e:
                 r = e
-            self._fila.put(lambda: (self._ocupar(False), depois(r)))
+            self._fila.put(lambda: depois(r))
         threading.Thread(target=rodar, daemon=True).start()
 
     def _ocupar(self, sim):
@@ -290,8 +346,13 @@ class JanelaProvedores:
                 bloco.dizer(falta, ERRO)
                 return
             bloco.dizer("Testando...")
-            self._em_segundo_plano(self._teste(bloco), lambda r: bloco.dizer(
-                self._explicar(r)[:300] if isinstance(r, Exception) else r, ERRO if isinstance(r, Exception) else CERTO))
+
+            def depois(r):
+                ruim = isinstance(r, Exception)
+                bloco.dizer(self._explicar(r)[:300] if ruim else r, ERRO if ruim else CERTO)
+                if not ruim:
+                    bloco.listar()          # a chave pode ter acabado de ser guardada
+            self._em_segundo_plano(self._teste(bloco), depois)
         return testar
 
     def salvar(self):

@@ -2,11 +2,14 @@
 
 Todos têm gerar(mensagens, max_tokens, ao_receber) -> (texto, motivo). mensagens começa pela de sistema;
 ao_receber(texto_até_agora) pode devolver False para parar; motivo é "stop" quando a resposta veio inteira.
+Todos têm também listar() -> [(modelo, como aparece na janela)], só com os que servem para escrever texto.
 """
 import http.client
 import json
+import re
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 
 import chatgpt
 import segredos
@@ -143,15 +146,21 @@ class Local(ChatCompletions):
     def _pedir(self, corpo, ler):
         return pedir(self.servidor + "/chat/completions", corpo, prazo=120, ler=ler, proxy=False)
 
-    def _modelo_em_uso(self):
-        """Aproveita o modelo que o servidor diz já ter carregado (llama-server), para não derrubar outro cliente."""
+    def _modelos(self):
         lista = pedir(self.servidor + "/models", prazo=5, proxy=False).get("data") or []
-        modelos = [m for m in lista if "embed" not in m["id"].lower()]
+        return [m for m in lista if "embed" not in m["id"].lower()]
+
+    def listar(self):
+        return [(m["id"], m["id"]) for m in self._modelos()]
+
+    def _modelo_em_uso(self):
+        """Sem escolha, aproveita o que o servidor diz já ter carregado (llama-server), para não derrubar outro cliente."""
+        if self.modelo:
+            return self.modelo
+        modelos = self._modelos()
         for m in modelos:
             if (m.get("status") or {}).get("value") in ("loaded", "loading"):
                 return m["id"]
-        if self.modelo:
-            return self.modelo
         if not modelos:
             raise ErroLLM("o servidor não tem nenhum modelo")
         return modelos[0]["id"]
@@ -168,35 +177,69 @@ class _ComChave(ChatCompletions):
     def _modelo_em_uso(self):
         return self.modelo or self.PADRAO
 
+    def _autorizacao(self):
+        return {"Authorization": f"Bearer {_chave(self.CHAVE)}"}
+
     def _pedir(self, corpo, ler):
-        return pedir(self.URL, corpo, {"Authorization": f"Bearer {_chave(self.CHAVE)}"}, ler=ler)
+        return pedir(self.URL, corpo, self._autorizacao(), ler=ler)
 
 
 class Grok(_ComChave):
     URL, CHAVE, PADRAO = "https://api.x.ai/v1/chat/completions", "grok", "grok-4.3"
+    LISTA = "https://api.x.ai/v1/language-models"
     TENTATIVAS = ({"reasoning_effort": "none"}, {"reasoning_effort": "low"}, {})
+
+    def listar(self):
+        modelos = pedir(self.LISTA, cabecalhos=self._autorizacao(), prazo=20).get("models") or []
+        return [(m["id"], m["id"]) for m in modelos if "text" in (m.get("output_modalities") or ["text"])]
 
 
 class OpenRouter(_ComChave):
     """Um intermediário para modelos de várias empresas."""
     URL, CHAVE, PADRAO = "https://openrouter.ai/api/v1/chat/completions", "openrouter", "openai/gpt-6-luna"
+    LISTA = "https://openrouter.ai/api/v1/models"       # pública, não precisa de chave
     SEM_COLETA = {"data_collection": "deny"}        # só empresas que não guardam nem treinam com o que é enviado
     TENTATIVAS = ({"provider": SEM_COLETA, "reasoning": {"effort": "none"}},
                   {"provider": SEM_COLETA, "reasoning": {"effort": "low"}}, {"provider": SEM_COLETA})
     FOLGA = 2000
 
+    def listar(self):
+        """São centenas: em ordem alfabética, com o preço. Os ":batch" respondem horas depois, então ficam de fora."""
+        def preco(m):
+            entrada, saida = (float(m["pricing"][c]) * 1e6 for c in ("prompt", "completion"))
+            if min(entrada, saida) < 0:         # roteador: o preço depende do modelo que ele escolher
+                return "preço varia"
+            return f"US$ {entrada:.2f} + {saida:.2f} por milhão".replace(".", ",") if entrada or saida else "grátis"
+        modelos = pedir(self.LISTA, prazo=20).get("data") or []
+        return sorted((m["id"], f"{m['id']}  ({preco(m)})") for m in modelos
+                      if m["architecture"]["output_modalities"] == ["text"] and not m["id"].endswith(":batch"))
+
 
 class Gemini(_ComChave):
     URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    LISTA = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
     CHAVE, PADRAO = "gemini", "gemini-3.5-flash-lite"
+    OUTRO_USO = re.compile("tts|image|embed|live|audio|transcribe|robotics|computer")
     TENTATIVAS = ({"reasoning_effort": "minimal"}, {"reasoning_effort": "low"}, {})
     AMOSTRAGEM, FOLGA = {}, 2000         # o Google pede para não mandar temperature nem top_p
+
+    def listar(self):
+        modelos = pedir(self.LISTA, cabecalhos={"x-goog-api-key": _chave(self.CHAVE)}, prazo=20).get("models") or []
+        nomes = [m["name"].removeprefix("models/") for m in modelos if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+        return [(n, n) for n in sorted(nomes, reverse=True) if n.startswith("gemini") and not self.OUTRO_USO.search(n)]
 
 
 class OpenAI(_HTTP):
     """Responses API, com chave."""
     URL = "https://api.openai.com/v1"
     TENTATIVAS = ({"reasoning": {"effort": "none"}}, {"reasoning": {"effort": "low"}}, {})
+    # a lista da OpenAI não diz para que serve cada modelo; as versões com data repetem as sem data
+    OUTRO_USO = re.compile(r"audio|realtime|image|transcribe|tts|search|instruct|live|\d{4}-\d\d-\d\d|-\d{4}$")
+
+    def listar(self):
+        modelos = pedir(self.URL + "/models", cabecalhos=self._autorizacao(), prazo=20).get("data") or []
+        modelos.sort(key=lambda m: m.get("created") or 0, reverse=True)
+        return [(m["id"], m["id"]) for m in modelos if m["id"].startswith("gpt-") and not self.OUTRO_USO.search(m["id"])]
 
     def _autorizacao(self):
         return {"Authorization": f"Bearer {_chave('openai')}"}
@@ -270,10 +313,15 @@ class ChatGPT(OpenAI):
     def _erro(cls, nome, mensagem, codigo=None):
         return ErroLLM(f"{nome}: {mensagem}", cls.CURTOS.get(nome), codigo)
 
+    def listar(self):
+        """O plano decide os modelos. A OpenAI pede para manter a ordem dela."""
+        return [(m["slug"], m.get("display_name") or m["slug"])
+                for m in self._pedir(None, json.load, "/models").get("models") or [] if m.get("visibility") == "list"]
+
     def _modelo_em_uso(self):
-        """O plano decide os modelos. Para limpar texto, o mais leve basta e gasta menos do limite."""
+        """Sem escolha, o mais leve: para limpar texto basta, e gasta menos do limite."""
         if not self.modelo:
-            nomes = [m["slug"] for m in self._pedir(None, json.load, "/models").get("models") or [] if m.get("visibility") == "list"]
+            nomes = [n for n, _ in self.listar()]
             if not nomes:
                 raise ErroLLM("o plano não oferece nenhum modelo", "Seu plano não dá acesso")
             self.modelo = next((n for leve in ("luna", "mini", "terra") for n in nomes if leve in n), nomes[0])
@@ -293,6 +341,7 @@ class ChatGPT(OpenAI):
 class Claude:
     aquece = False
     URL = "https://api.anthropic.com"       # explícito, para uma variável de ambiente não desviar os pedidos
+    COM_RESERVA = re.compile("claude-(opus-5|sonnet-5-|fable-5)")       # os que têm outro modelo para assumir uma recusa
 
     def __init__(self, modelo=None):
         self.modelo = modelo or "claude-opus-5-6"
@@ -305,6 +354,27 @@ class Claude:
             self._cliente = anthropic.Anthropic(api_key=chave, base_url=self.URL, timeout=60, max_retries=1)
         return anthropic, self._cliente
 
+    @staticmethod
+    @contextmanager
+    def _erros(anthropic):
+        try:
+            yield
+        except anthropic.APIStatusError as e:
+            sem_credito = "credit balance" in str(e.message)
+            raise ErroLLM(f"HTTP {e.status_code}: {str(e.message)[:300]}", "Sem crédito na Anthropic" if sem_credito else None,
+                          e.status_code) from e
+        except anthropic.APIConnectionError as e:
+            raise ErroLLM(str(e), "Sem conexão com o provedor") from e
+        except anthropic.AnthropicError as e:
+            raise ErroLLM(str(e)[:300]) from e
+
+    def listar(self):
+        """Só os que aceitam o campo effort, que vai em todo pedido."""
+        anthropic, cliente = self._usar()
+        with self._erros(anthropic):
+            return [(m.id, m.id) for m in cliente.models.list(limit=100)
+                    if m.capabilities and m.capabilities.effort.supported and m.capabilities.effort.low.supported]
+
     def gerar(self, mensagens, max_tokens, ao_receber=lambda _: True):
         anthropic, cliente = self._usar()
         sistema, *meio, pedido = mensagens
@@ -314,9 +384,9 @@ class Claude:
         if meio:
             meio = [*meio[:-1], {"role": meio[-1]["role"], "content": [{"type": "text", "text": meio[-1]["content"], **cache}]}]
         # se o filtro de segurança recusar por engano, a própria Anthropic refaz o pedido com outro modelo
-        reserva = {} if "haiku" in self.modelo else {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+        reserva = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.COM_RESERVA.match(self.modelo) else {}
         texto = ""
-        try:
+        with self._erros(anthropic):
             with cliente.beta.messages.stream(
                     model=self.modelo, max_tokens=max_tokens + 8000, system=blocos, messages=[*meio, pedido],
                     output_config={"effort": "low"}, **reserva) as fluxo:       # a folga em max_tokens é para o raciocínio
@@ -325,17 +395,14 @@ class Claude:
                     if ao_receber(texto) is False:
                         return texto, "stop"
                 motivo = fluxo.get_final_message().stop_reason
-        except anthropic.APIStatusError as e:
-            sem_credito = "credit balance" in str(e.message)
-            raise ErroLLM(f"HTTP {e.status_code}: {str(e.message)[:300]}", "Sem crédito na Anthropic" if sem_credito else None,
-                          e.status_code) from e
-        except anthropic.APIConnectionError as e:
-            raise ErroLLM(str(e), "Sem conexão com o provedor") from e
-        except anthropic.AnthropicError as e:
-            raise ErroLLM(str(e)[:300]) from e
         if motivo == "refusal":
             raise ErroLLM("o Claude recusou o pedido", "O Claude recusou este texto")
         return texto, {"end_turn": "stop", "max_tokens": "length"}.get(motivo, motivo)
+
+
+def listar(nome, servidor=None):
+    """Os modelos que o provedor oferece agora a esta pessoa."""
+    return (Local(servidor) if nome == "local" else TIPOS[nome]()).listar()
 
 
 def criar(cfg):
